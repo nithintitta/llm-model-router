@@ -1,0 +1,66 @@
+# Stateless router Deployment. Runs the embedded modal_router.py; the only
+# dependency installed at startup is aiohttp (python:3.12-bookworm has no it).
+# Isolated by design: no cluster API token, no persistent volumes, no mounts
+# other than the read-only script ConfigMap.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-modal-router
+  namespace: llm-modal-router
+  labels:
+    app: llm-modal-router
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: llm-modal-router
+  template:
+    metadata:
+      labels:
+        app: llm-modal-router
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: router
+          image: python:3.12-bookworm
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -e
+              pip install --quiet aiohttp
+              cp /app/modal_router.py /tmp/modal_router.py
+              exec python -u /tmp/modal_router.py
+          ports:
+            - containerPort: 8640
+          envFrom:
+            - configMapRef:
+                name: llm-modal-router-config
+            - secretRef:
+                name: llm-modal-router-secret
+          # Only a readiness probe: with pip install at startup a liveness probe
+          # would kill the container during install.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8640
+            initialDelaySeconds: 75
+            periodSeconds: 5
+            failureThreshold: 24
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: script
+          configMap:
+            name: llm-modal-router-script

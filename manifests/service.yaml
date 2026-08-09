@@ -1,0 +1,19 @@
+# Expose the router. For in-cluster consumers use the ClusterIP (default).
+# For LAN access, uncomment the LoadBalancer lines and set a real loadBalancerIP
+# inside your MetalLB address pool range.
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-modal-router
+  namespace: llm-modal-router
+  # annotations:
+  #   metallb.universe.tf/address-pool: replace-me-pool
+spec:
+  type: ClusterIP
+  # type: LoadBalancer
+  # loadBalancerIP: replace-me-vip
+  ports:
+    - port: 8640
+      targetPort: 8640
+  selector:
+    app: llm-modal-router

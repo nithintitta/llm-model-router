@@ -1,0 +1,18 @@
+# Non-secret configuration. Edit the values below to point at YOUR backends.
+# This is the "common place" for runtime settings in Kubernetes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-modal-router-config
+  namespace: llm-modal-router
+data:
+  ROUTER_HOST: "0.0.0.0"
+  ROUTER_PORT: "8640"
+  ROUTER_MAX_BODY_MB: "100"
+  TEXT_BASE_URL: "http://replace-me-text-host:8000/v1"
+  TEXT_MODEL: "replace-me-text-model"
+  VISION_BASE_URL: "http://replace-me-vision-host:11434/v1"
+  VISION_MODEL: "replace-me-vision-model"
+  VISION_NUM_CTX: "32768"
+  VISION_MAX_ANALYSIS_TOKENS: "1500"
+  UPSTREAM_TIMEOUT_S: "1200"

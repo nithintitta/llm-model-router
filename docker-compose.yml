@@ -1,0 +1,16 @@
+# Run llm-modal-router with Docker (no Kubernetes required).
+# Copy .env.example to .env and fill in your backends first.
+services:
+  router:
+    image: python:3.12-bookworm
+    restart: unless-stopped
+    command:
+      - /bin/bash
+      - -c
+      - pip install --quiet aiohttp && python -u /app/modal_router.py
+    env_file:
+      - .env
+    ports:
+      - "8640:8640"
+    volumes:
+      - ./modal_router.py:/app/modal_router.py:ro

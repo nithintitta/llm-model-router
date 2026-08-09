@@ -1,0 +1,163 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-modal-router-script
+  namespace: llm-modal-router
+data:
+  modal_router.py: "#!/usr/bin/env python3\n\"\"\"\nllm-model-router: OpenAI-compatible\
+    \ router with a vision->reasoning chain.\n\nRouting:\n  - Text-only turn  -> text\
+    \ backend (e.g. DeepSeek): tools, reasoning.\n  - Turn with image -> chain:\n\
+    \      stage 1: vision model analyzes the image -> textual analysis\n      stage\
+    \ 2: text backend receives the analysis + original task (+tools)\n           \
+    \    and produces the final answer.\n\nThis lets a text-only model (which cannot\
+    \ process images) act on images by\nhaving a vision model first convert them to\
+    \ text.\n\nAll endpoints/backends are configured via environment variables (see\
+    \ .env.example).\n\"\"\"\n\nimport gzip\nimport json\nimport logging\nimport os\n\
+    \nfrom aiohttp import ClientSession, ClientTimeout, web\n\nlogging.basicConfig(level=logging.INFO,\
+    \ format=\"%(asctime)s %(levelname)s %(message)s\")\nlog = logging.getLogger(\"\
+    llm-modal-router\")\n\nUPSTREAM_TIMEOUT = ClientTimeout(\n    total=int(os.environ.get(\"\
+    UPSTREAM_TIMEOUT_S\", \"1200\")),\n    connect=30, sock_connect=30,\n    sock_read=int(os.environ.get(\"\
+    UPSTREAM_TIMEOUT_S\", \"1200\")))\n\nMAX_BODY = int(os.environ.get(\"ROUTER_MAX_BODY_MB\"\
+    , \"100\")) * 1024 * 1024\n\nHOST = os.environ.get(\"ROUTER_HOST\", \"0.0.0.0\"\
+    )\nPORT = int(os.environ.get(\"ROUTER_PORT\", \"8640\"))\nAPI_KEY = os.environ.get(\"\
+    ROUTER_API_KEY\", \"\")\n\nTEXT_BASE = os.environ.get(\"TEXT_BASE_URL\", \"\"\
+    )\nTEXT_MODEL = os.environ.get(\"TEXT_MODEL\", \"your-text-model\")\nVISION_BASE\
+    \ = os.environ.get(\"VISION_BASE_URL\", \"\")\nVISION_MODEL = os.environ.get(\"\
+    VISION_MODEL\", \"your-vision-model\")\nVISION_NUM_CTX = int(os.environ.get(\"\
+    VISION_NUM_CTX\", \"32768\"))\nVISION_MAX_ANALYSIS_TOKENS = int(os.environ.get(\"\
+    VISION_MAX_ANALYSIS_TOKENS\", \"1500\"))\n\nVISION_PROMPT = os.environ.get(\n\
+    \    \"VISION_PROMPT\",\n    (\"You are a vision-analysis engine. Analyze the\
+    \ attached image thoroughly so a \"\n     \"reasoning LLM can act on it. Transcribe\
+    \ ALL visible text verbatim and describe \"\n     \"layout, objects and content\
+    \ in detail. If the user asks a question about the \"\n     \"image, gather the\
+    \ exact information needed to answer it. Do not speculate \"\n     \"beyond what\
+    \ is visible.\"))\n\n_IMAGE_TYPES = (\"image_url\", \"input_image\")\n\n\ndef\
+    \ _require_config():\n    missing = [k for k in (\"TEXT_BASE_URL\", \"VISION_BASE_URL\"\
+    )\n               if not os.environ.get(k)]\n    if missing:\n        raise SystemExit(\n\
+    \            f\"set env: {', '.join(missing)} (see .env.example) before starting\"\
+    )\n\n\ndef _trailing_user_messages(payload):\n    \"\"\"Consecutive user messages\
+    \ at the end of the conversation (the current turn).\n    Clients like GitHub\
+    \ Copilot send a pasted image and the typed text as two\n    separate user messages,\
+    \ so both belong to the current turn.\"\"\"\n    msgs = payload.get(\"messages\"\
+    , [])\n    out = []\n    for msg in reversed(msgs):\n        if msg.get(\"role\"\
+    ) != \"user\":\n            break\n        out.append(msg)\n    out.reverse()\n\
+    \    return out\n\n\ndef _current_turn_has_image(payload) -> bool:\n    for msg\
+    \ in _trailing_user_messages(payload):\n        content = msg.get(\"content\"\
+    )\n        if isinstance(content, str) and \"data:image/\" in content:\n     \
+    \       return True\n        if isinstance(content, list):\n            if any(isinstance(p,\
+    \ dict) and p.get(\"type\") in _IMAGE_TYPES\n                   for p in content):\n\
+    \                return True\n    return False\n\n\ndef _split_content(content):\n\
+    \    \"\"\"Split a message's content into (image_parts, text_parts). Handles both\
+    \ a\n    list of parts and a plain string.\"\"\"\n    if isinstance(content, str):\n\
+    \        return [], [{\"type\": \"text\", \"text\": content}]\n    images, texts\
+    \ = [], []\n    for part in content or []:\n        if not isinstance(part, dict):\n\
+    \            continue\n        if part.get(\"type\") in _IMAGE_TYPES:\n      \
+    \      images.append(part)\n        elif part.get(\"type\") == \"text\":\n   \
+    \         texts.append(part)\n    return images, texts\n\n\ndef _strip_all_images(payload):\n\
+    \    \"\"\"Remove image parts from every message so a text-only backend never\n\
+    \    receives a raw image (it would reject it as 'not a multimodal model').\"\"\
+    \"\n    p = dict(payload)\n    for msg in p.get(\"messages\", []):\n        content\
+    \ = msg.get(\"content\")\n        if isinstance(content, list):\n            kept\
+    \ = [x for x in content\n                    if not (isinstance(x, dict) and x.get(\"\
+    type\") in _IMAGE_TYPES)]\n            if len(kept) != len(content) and not any(\n\
+    \                    isinstance(x, dict) and x.get(\"type\") == \"text\" for x\
+    \ in kept):\n                kept.append({\"type\": \"text\",\n              \
+    \               \"text\": \"[image(s) removed: text-only backend]\"})\n      \
+    \      msg[\"content\"] = kept\n        elif isinstance(content, str) and \"data:image/\"\
+    \ in content:\n            msg[\"content\"] = \"[image(s) removed: text-only backend]\"\
+    \n    return p\n\n\ndef _apply_analysis(payload, analysis):\n    \"\"\"Prepare\
+    \ the text-backend payload: strip images and inject the vision\n    analysis as\
+    \ a system message so the text model can reason about it.\"\"\"\n    p = _strip_all_images(dict(payload))\n\
+    \    p.pop(\"options\", None)\n    p[\"model\"] = TEXT_MODEL\n    msgs = p.get(\"\
+    messages\", [])\n    note = {\n        \"role\": \"system\",\n        \"content\"\
+    : (\"A vision model analyzed the user's image(s). The raw image is \"\n      \
+    \              \"NOT available to you; use this analysis to answer.\\n\"\n   \
+    \                 f\"--- VISION ANALYSIS ---\\n{analysis}\\n--- END ANALYSIS ---\"\
+    ),\n    }\n    idx = 0\n    while idx < len(msgs) and msgs[idx].get(\"role\")\
+    \ == \"system\":\n        idx += 1\n    msgs.insert(idx, note)\n    return p\n\
+    \n\nasync def _read_json(request):\n    \"\"\"Read, decompress and parse the request\
+    \ body.\"\"\"\n    try:\n        raw = await request.read()\n    except Exception\
+    \ as exc:\n        return None, f\"could not read request body: {exc}\"\n    if\
+    \ request.headers.get(\"Content-Encoding\", \"\").lower() == \"gzip\":\n     \
+    \   try:\n            raw = gzip.decompress(raw)\n        except Exception as\
+    \ exc:\n            return None, f\"gzip decode failed: {exc}\"\n    try:\n  \
+    \      return json.loads(raw.decode(\"utf-8\")), None\n    except Exception as\
+    \ exc:\n        return None, f\"invalid JSON body: {exc}\"\n\n\nasync def _post(upstream,\
+    \ base_url, path, payload, *, stream=False):\n    headers = {\"Content-Type\"\
+    : \"application/json\"}\n    if stream:\n        headers[\"Accept\"] = \"text/event-stream\"\
+    \n    return await upstream.post(f\"{base_url}/{path}\", json=payload, headers=headers)\n\
+    \n\nasync def _vision_analysis(payload, upstream):\n    \"\"\"Stage 1: send the\
+    \ current turn's images to the vision model; return text.\"\"\"\n    images, text_parts\
+    \ = [], []\n    for msg in _trailing_user_messages(payload):\n        imgs, texts\
+    \ = _split_content(msg.get(\"content\"))\n        images.extend(imgs)\n      \
+    \  text_parts.extend(t.get(\"text\", \"\") for t in texts)\n    task_text = \"\
+    \\n\".join(x for x in text_parts if x).strip() or \"(no text task)\"\n    if not\
+    \ images:\n        raise RuntimeError(\"no image in current turn\")\n\n    vp\
+    \ = {\n        \"model\": VISION_MODEL,\n        \"messages\": [\n           \
+    \ {\"role\": \"system\", \"content\": VISION_PROMPT},\n            {\"role\":\
+    \ \"user\", \"content\": [\n                {\"type\": \"text\",\n           \
+    \      \"text\": f\"User's task: {task_text}\\nAnalyze all {len(images)} images.\"\
+    },\n                *images,\n            ]},\n        ],\n        \"options\"\
+    : {\"num_ctx\": VISION_NUM_CTX},\n        \"max_tokens\": VISION_MAX_ANALYSIS_TOKENS,\n\
+    \    }\n    log.info(\"chain stage1: vision analysis (model=%s, images=%d)\",\n\
+    \             VISION_MODEL, len(images))\n    resp = await _post(upstream, VISION_BASE,\
+    \ \"chat/completions\", vp)\n    data = await resp.json()\n    if resp.status\
+    \ != 200 or \"choices\" not in data:\n        raise RuntimeError(f\"vision stage\
+    \ failed {resp.status}: {data.get('error')}\")\n    return (data[\"choices\"][0][\"\
+    message\"].get(\"content\") or \"\").strip()\n\n\nasync def _relay(upstream, request,\
+    \ base_url, payload):\n    \"\"\"Forward a final payload upstream, preserving\
+    \ stream/non-stream shape.\"\"\"\n    stream = bool(payload.get(\"stream\"))\n\
+    \    resp = await _post(upstream, base_url, \"chat/completions\", payload, stream=stream)\n\
+    \    if stream:\n        r = web.StreamResponse(\n            headers={\"Content-Type\"\
+    : \"text/event-stream\", \"Cache-Control\": \"no-cache\"},\n            status=resp.status)\n\
+    \        await r.prepare(request)\n        async for chunk in resp.content.iter_any():\n\
+    \            await r.write(chunk)\n        await r.write_eof()\n        return\
+    \ r\n    body = await resp.read()\n    return web.Response(status=resp.status,\
+    \ body=body,\n                        headers={\"Content-Type\": resp.headers.get(\n\
+    \                            \"Content-Type\", \"application/json\")})\n\n\nasync\
+    \ def _handle_chat_completions(request):\n    payload, err = await _read_json(request)\n\
+    \    if err:\n        return web.json_response({\"error\": {\"message\": err}},\
+    \ status=400)\n\n    upstream = request.app[\"upstream\"]\n\n    if not _current_turn_has_image(payload):\n\
+    \        # text-only: forward to the text backend, images stripped defensively\n\
+    \        p = _strip_all_images(dict(payload))\n        p[\"model\"] = TEXT_MODEL\n\
+    \        return await _relay(upstream, request, TEXT_BASE, p)\n\n    # vision\
+    \ chain\n    try:\n        analysis = await _vision_analysis(payload, upstream)\n\
+    \    except Exception as exc:  # noqa: BLE001\n        log.error(\"chain stage1\
+    \ failed: %r\", exc)\n        # degrade: send the image straight to the vision\
+    \ model\n        p = dict(payload)\n        p[\"model\"] = VISION_MODEL\n    \
+    \    p.setdefault(\"options\", {})[\"num_ctx\"] = VISION_NUM_CTX\n        for\
+    \ k in (\"tools\", \"tool_choice\", \"parallel_tool_calls\"):\n            p.pop(k,\
+    \ None)\n        return await _relay(upstream, request, VISION_BASE, p)\n\n  \
+    \  ds = _apply_analysis(payload, analysis)\n    log.info(\"chain stage2: text\
+    \ reasoning (analysis=%d chars, tools=%s)\",\n             len(analysis), bool(ds.get(\"\
+    tools\")))\n    return await _relay(upstream, request, TEXT_BASE, ds)\n\n\nasync\
+    \ def _handle_responses(request):\n    payload, err = _read_json(request)\n  \
+    \  if err:\n        return web.json_response({\"error\": {\"message\": err}},\
+    \ status=400)\n    inp = payload.get(\"input\", [])\n    if isinstance(inp, str):\n\
+    \        inp = [{\"role\": \"user\", \"content\": inp}]\n    if isinstance(inp,\
+    \ list):\n        payload[\"messages\"] = [m for m in inp if isinstance(m, dict)]\n\
+    \    return await _handle_chat_completions(request)\n\n\nasync def _handle_models(request):\n\
+    \    # Advertise a known-multimodal alias so clients (e.g. GitHub Copilot) that\n\
+    \    # only enable image paste for known multimodal ids will send real image bytes.\n\
+    \    aliases = [\"gpt-4o\", \"gpt-4o-mini\", \"gpt-4-vision-preview\"]\n    models\
+    \ = [\n        {\"id\": TEXT_MODEL, \"object\": \"model\", \"owned_by\": \"router:text\"\
+    },\n        {\"id\": VISION_MODEL, \"object\": \"model\", \"owned_by\": \"router:vision\"\
+    },\n    ]\n    for a in aliases:\n        models.append({\"id\": a, \"object\"\
+    : \"model\", \"owned_by\": \"router:vision\"})\n    return web.json_response({\"\
+    object\": \"list\", \"data\": models})\n\n\nasync def _handle_health(request):\n\
+    \    return web.json_response({\"status\": \"ok\", \"text\": TEXT_MODEL, \"vision\"\
+    : VISION_MODEL})\n\n\n@web.middleware\nasync def _auth_middleware(request, handler):\n\
+    \    if API_KEY and request.path != \"/health\":\n        if request.headers.get(\"\
+    Authorization\") != f\"Bearer {API_KEY}\":\n            return web.json_response({\"\
+    error\": {\"message\": \"unauthorized\"}}, status=401)\n    return await handler(request)\n\
+    \n\nasync def _on_startup(app):\n    app[\"upstream\"] = ClientSession(timeout=UPSTREAM_TIMEOUT)\n\
+    \n\nasync def _on_cleanup(app):\n    await app[\"upstream\"].close()\n\n\ndef\
+    \ build_app():\n    app = web.Application(middlewares=[_auth_middleware], client_max_size=MAX_BODY)\n\
+    \    app.router.add_get(\"/v1/models\", _handle_models)\n    app.router.add_post(\"\
+    /v1/chat/completions\", _handle_chat_completions)\n    app.router.add_post(\"\
+    /v1/responses\", _handle_responses)\n    app.router.add_get(\"/health\", _handle_health)\n\
+    \    app.on_startup.append(_on_startup)\n    app.on_cleanup.append(_on_cleanup)\n\
+    \    return app\n\n\nif __name__ == \"__main__\":\n    _require_config()\n   \
+    \ print(f\"llm-modal-router: text={TEXT_MODEL} vision={VISION_MODEL} \"\n    \
+    \      f\"listening on {HOST}:{PORT}\")\n    web.run_app(build_app(), host=HOST,\
+    \ port=PORT, print=None)\n"
