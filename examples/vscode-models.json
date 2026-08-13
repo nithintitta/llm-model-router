@@ -1,0 +1,19 @@
+[
+  {
+    "name": "local llms",
+    "vendor": "customendpoint",
+    "apiType": "chat-completions",
+    "apiKey": "${input:routerKey}",
+    "models": [
+      {
+        "id": "gpt-4o",
+        "name": "nexus",
+        "url": "http://<router-host>:8640/v1",
+        "toolCalling": true,
+        "vision": true,
+        "maxInputTokens": 32768,
+        "maxOutputTokens": 32000
+      }
+    ]
+  }
+]

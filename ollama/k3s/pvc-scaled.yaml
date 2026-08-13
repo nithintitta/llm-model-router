@@ -1,0 +1,14 @@
+# Scaled (3-replica) Ollama: ReadWriteMany volume so every pod can share ONE
+# model store (no per-node re-download). NFS/CephFS/Gluster are typical RWX
+# providers; a block RWO provider will NOT work here.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-model-cache-rwx
+  namespace: ollama
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: <your-rwx-storage-class>
+  resources:
+    requests:
+      storage: 120Gi

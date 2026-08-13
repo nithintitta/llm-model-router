@@ -1,0 +1,18 @@
+# Expose Ollama. In-cluster consumers use the ClusterIP (default).
+# For LAN access, uncomment the LoadBalancer and set a loadBalancerIP inside
+# your MetalLB address pool range.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama-service
+  namespace: ollama
+spec:
+  selector:
+    app: ollama
+  type: ClusterIP
+  # type: LoadBalancer
+  # loadBalancerIP: <your-allocated-vip>
+  ports:
+    - name: http
+      port: 11434
+      targetPort: 11434

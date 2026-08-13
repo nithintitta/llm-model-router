@@ -1,5 +1,6 @@
 # Non-secret configuration. Edit the values below to point at YOUR backends.
 # This is the "common place" for runtime settings in Kubernetes.
+# Secrets (ROUTER_API_KEY, ADMIN_API_KEY, DATABASE_URL) live in the Secret, not here.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -16,3 +17,5 @@ data:
   VISION_NUM_CTX: "32768"
   VISION_MAX_ANALYSIS_TOKENS: "1500"
   UPSTREAM_TIMEOUT_S: "1200"
+  # Set to "1" to log per-request message shapes + routing decision.
+  LOG_REQ_SHAPES: ""

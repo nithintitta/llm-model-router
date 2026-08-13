@@ -1,0 +1,16 @@
+# Ollama with Docker — single instance
+# Run: docker compose -f ollama/docker/docker-compose.single.yml up -d
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    environment:
+      - OLLAMA_NUM_PARALLEL=1
+      - OLLAMA_KEEP_ALIVE=24h
+
+volumes:
+  ollama-models:

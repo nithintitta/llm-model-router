@@ -1,0 +1,47 @@
+# Ollama - single replica (RWO volume). Good for one node / one model set.
+# No init container that force-pulls a model: pull models yourself after deploy
+# (see ollama/k3s/README.md) so you control exactly what is stored.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: ollama
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      # Optional: pin to a specific node
+      # nodeSelector:
+      #   kubernetes.io/hostname: <your-node>
+      containers:
+        - name: ollama
+          image: ollama/ollama:latest
+          ports:
+            - containerPort: 11434
+          resources:
+            requests:
+              memory: 48Gi
+              cpu: "8"
+            limits:
+              memory: 56Gi
+              cpu: "12"
+          env:
+            - name: OLLAMA_NUM_PARALLEL
+              value: "1"        # requests per model before queueing
+            - name: OLLAMA_MAX_LOADED_MODELS
+              value: "1"
+            - name: OLLAMA_KEEP_ALIVE
+              value: "24h"      # keep the loaded model warm between calls
+          volumeMounts:
+            - name: model-cache
+              mountPath: /root/.ollama
+      volumes:
+        - name: model-cache
+          persistentVolumeClaim:
+            claimName: ollama-model-cache   # RWO (single)

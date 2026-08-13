@@ -1,0 +1,53 @@
+# Ollama - scaled to 3 replicas across 3 nodes (RWX shared model store).
+# - Every pod mounts the SAME RWX volume -> models download once, all share.
+# - podAntiAffinity (hostname) -> one pod per node.
+# - The ''ollama-service'' Service load-balances across all 3.
+# Memory sizing: request ~48Gi per node (3 nodes -> 3 x 48Gi total).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: ollama
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: ollama
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: ollama
+          image: ollama/ollama:latest
+          ports:
+            - containerPort: 11434
+          resources:
+            requests:
+              memory: 48Gi
+              cpu: "8"
+            limits:
+              memory: 56Gi
+              cpu: "12"
+          env:
+            - name: OLLAMA_NUM_PARALLEL
+              value: "1"
+            - name: OLLAMA_MAX_LOADED_MODELS
+              value: "1"
+            - name: OLLAMA_KEEP_ALIVE
+              value: "24h"
+          volumeMounts:
+            - name: model-cache
+              mountPath: /root/.ollama
+      volumes:
+        - name: model-cache
+          persistentVolumeClaim:
+            claimName: ollama-model-cache-rwx   # RWX (shared)

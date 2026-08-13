@@ -1,0 +1,14 @@
+# Single-replica Ollama: ReadWriteOnce volume (one node).
+# storageClassName: use the storage class of YOUR cluster (truenas-nfs, Rook/Ceph,
+# longhorn, etc.). Size = whatever fits your models.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-model-cache
+  namespace: ollama
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: <your-nfs-storage-class>
+  resources:
+    requests:
+      storage: 120Gi

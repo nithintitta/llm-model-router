@@ -30,7 +30,7 @@ spec:
             - -c
             - |
               set -e
-              pip install --quiet aiohttp
+              pip install --quiet aiohttp asyncpg
               cp /app/modal_router.py /tmp/modal_router.py
               exec python -u /tmp/modal_router.py
           ports:

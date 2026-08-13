@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Router — Admin</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#0f1420; --panel:#171e2e; --line:#2a3350; --txt:#dbe4ff; --mut:#8a94b8; --accent:#4f8cff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:16px; }
+  h1 { font-size:18px; margin:0; }
+  .tabs { display:flex; gap:8px; }
+  .tab { padding:8px 16px; border:1px solid var(--line); border-radius:8px; cursor:pointer; background:var(--panel); color:var(--mut); font-size:14px; }
+  .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  main { padding:24px; max-width:1200px; margin:0 auto; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:20px; }
+  label { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.04em; display:block; margin:12px 0 4px; }
+  input,select,button { background:#0d1322; border:1px solid var(--line); color:var(--txt); padding:8px 10px; border-radius:8px; font-size:14px; }
+  button { background:var(--accent); border:0; cursor:pointer; font-weight:600; }
+  button.ghost { background:transparent; border:1px solid var(--line); }
+  button.danger { background:#c0392b; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
+  th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--mut); font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+  .row { display:flex; gap:12px; align-items:end; flex-wrap:wrap; }
+  .row > div { display:flex; flex-direction:column; }
+  .bar-wrap { height:180px; margin-top:16px; position:relative; }
+  .badge { font-family:monospace; font-size:12px; background:#0d1322; border:1px solid var(--line); padding:2px 6px; border-radius:6px; }
+  .key-reveal { font-family:monospace; background:#123; border:1px dashed #4f8cff; padding:10px; border-radius:8px; margin-top:10px; word-break:break-all; }
+  .msg { margin-top:10px; font-size:13px; }
+  .err { color:#ff6b6b; }
+  .ok { color:#51cf66; }
+  #adminPass { min-width:220px; }
+  #noKey { display:block; }
+  #authed { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>LLM Router — Admin</h1>
+  <div class="tabs">
+    <button class="tab active" data-tab="keys">Keys</button>
+    <button class="tab" data-tab="usage">Usage</button>
+    <button class="tab" data-tab="backends">Backends</button>
+    <button id="btnLogout" style="margin-left:auto" title="Sign out">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <div class="panel" id="noKey">
+    <label>Username</label>
+    <input id="adminUser" autocomplete="username" placeholder="admin">
+    <label>Password</label>
+    <input id="adminPass" type="password" autocomplete="current-password" placeholder="••••••••">
+    <div style="margin-top:12px"><button id="btnLogin">Sign in</button></div>
+    <div class="msg mut" id="loginMsg">A secure session cookie is used once you sign in.</div>
+  </div>
+
+  <div id="authed">
+    <!-- =================== SETUP (SAMPLE CONFIG) =================== -->
+    <section class="panel" id="tab-setup">
+      <h2 style="font-size:15px;margin-top:0;color:var(--mut)">VS Code Copilot — sample config</h2>
+      <p style="color:var(--mut);font-size:12px;margin:6px 0">
+        Paste this array under <code>"chat.llmProvider"</code> in your VS Code <code>settings.json</code>.
+        The URL below is auto-filled with the host you opened this page from. Replace the apiKey with a key
+        from the Keys tab. Router advertises <code>gpt-4o</code> and routes by content (image → vision chain, text → text model).
+      </p>
+      <div class="key-reveal" id="setupJson" style="white-space:pre;overflow:auto;font-size:12px"></div>
+      <div style="margin-top:12px"><button id="btnCopySetup" class="ghost">Copy JSON</button></div>
+      <div id="copyOut" class="msg"></div>
+    </section>
+
+    <!-- =================== KEYS TAB =================== -->
+    <section class="panel" id="tab-keys">
+      <h2 style="font-size:15px;margin-top:0;color:var(--mut)">Create key</h2>
+      <div class="row">
+        <div><label>Label</label><input id="newLabel" placeholder="e.g. copilot"></div>
+        <div><label>Expires (ISO, optional)</label><input id="newExpires" placeholder="2027-01-01T00:00:00Z"></div>
+        <div><button id="btnCreate">Create</button></div>
+      </div>
+      <div id="createOut" class="msg"></div>
+      <h2 style="font-size:15px;color:var(--mut)">API keys</h2>
+      <table>
+        <thead><tr><th>ID</th><th>Label</th><th>Prefix</th><th>Enabled</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
+        <tbody id="keysBody"></tbody>
+      </table>
+    </section>
+
+    <!-- =================== USAGE TAB =================== -->
+    <section class="panel" id="tab-usage" style="display:none">
+      <h2 style="font-size:15px;margin-top:0;color:var(--mut)">Token usage</h2>
+      <div class="row">
+        <div><label>Bucket</label>
+          <select id="bucket">
+            <option value="hour">Hour</option>
+            <option value="day" selected>Day</option>
+            <option value="month">Month</option>
+            <option value="year">Year</option>
+          </select>
+        </div>
+        <div><label>Key</label><select id="usageKey"><option value="all">All keys</option></select></div>
+        <div><label>From (ISO)</label><input id="frm" placeholder="2026-08-01T00:00:00Z"></div>
+        <div><label>To (ISO)</label><input id="to" placeholder="2026-12-31T23:59:59Z"></div>
+        <div><button id="btnUsage">Load</button></div>
+      </div>
+      <div class="bar-wrap"><canvas id="usageChart"></canvas></div>
+      <table>
+        <thead><tr><th>Bucket</th><th>Label</th><th>Requests</th><th>Prompt</th><th>Completion</th><th>Total</th></tr></thead>
+        <tbody id="usageBody"></tbody>
+      </table>
+    </section>
+    <!-- =================== BACKENDS TAB =================== -->
+    <section class="panel" id="tab-backends" style="display:none">
+      <h2 style="font-size:15px;margin-top:0;color:var(--mut)">Add LLM backend</h2>
+      <div class="row">
+        <div><label>Name</label><input id="beName" placeholder="e.g. DeepSeek"></div>
+        <div><label>Kind</label>
+          <select id="beKind">
+            <option value="text" selected>text (thinker)</option>
+            <option value="vision">vision</option>
+          </select>
+        </div>
+        <div><label>Base URL / IP</label><input id="beUrl" placeholder="http://host:8000/v1" style="min-width:260px"></div>
+        <div><label>Model ID</label><input id="beModel" placeholder="deepseek-ai/..."></div>
+        <div><button id="btnBackend">Add</button></div>
+      </div>
+      <div id="beOut" class="msg"></div>
+      <p style="color:var(--mut);font-size:12px;margin:8px 0">
+        The first <b>enabled</b> backend of each kind is used for routing (falls back to the
+        deployment's env config if none). Edits apply immediately.
+      </p>
+      <table>
+        <thead><tr><th>ID</th><th>Name</th><th>Kind</th><th>Base URL</th><th>Model</th><th>Status</th><th></th></tr></thead>
+        <tbody id="backendsBody"></tbody>
+      </table>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+let chart = null;
+
+function setMsg(el, text, cls) { el.textContent = text; el.className = "msg " + (cls||""); }
+
+async function login() {
+  const u = $("#adminUser").value.trim(), p = $("#adminPass").value;
+  if (!u || !p) return;
+  try {
+    const r = await fetch("/admin/api/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: u, password: p })
+    });
+    if (!r.ok) { setMsg($("#loginMsg"), "Invalid username or password", "err"); return; }
+    enterAuthed();
+    setMsg($("#loginMsg"), "");
+  } catch (e) { setMsg($("#loginMsg"), "Login failed: " + e.message, "err"); }
+}
+function enterAuthed() {
+  $("#authed").style.display = "block";
+  $("#noKey").style.display = "none";
+  renderSetup();
+  loadKeys(); loadUsageOptions();
+  if ($("#tab-backends").style.display === "block") loadBackends();
+}
+async function logout() {
+  try { await fetch("/admin/api/logout", { method: "POST" }); } catch (e) {}
+  $("#authed").style.display = "none";
+  $("#noKey").style.display = "block";
+  ["adminUser","adminPass"].forEach(s => $(s).value = "");
+}
+$("#btnLogin").onclick = login;
+$("#btnLogout").onclick = logout;
+$("#adminPass").addEventListener("keydown", e => { if (e.key === "Enter") login(); });
+
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === t));
+  const name = t.dataset.tab;
+  $("#tab-keys").style.display = name === "keys" ? "block" : "none";
+  $("#tab-usage").style.display = name === "usage" ? "block" : "none";
+  $("#tab-backends").style.display = name === "backends" ? "block" : "none";
+  if (name === "usage") loadUsageOptions();
+  if (name === "backends") loadBackends();
+});
+
+async function api(path, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+  const r = await fetch(path, opts);
+  let data = null;
+  try { data = await r.json(); } catch (e) {}
+  if (r.status === 401) {
+    $("#authed").style.display = "none";
+    $("#noKey").style.display = "block";
+    setMsg($("#loginMsg"), "Session expired — sign in again.", "err");
+    throw new Error("unauthorized");
+  }
+  if (!r.ok) throw new Error((data && data.error && data.error.message) || r.status);
+  return data;
+}
+
+async function loadKeys() {
+  try {
+    const keys = await api("/admin/api/keys");
+    const tb = $("#keysBody"); tb.innerHTML = "";
+    keys.forEach(k => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${k.id}</td>
+        <td>${escapeHtml(k.label||"")}</td>
+        <td><span class="badge">${k.key_prefix}…</span></td>
+        <td><button class="${"ghost"} ${k.enabled?"ok":"danger"}" data-toggle="${k.id}">${k.enabled?"enabled":"disabled"}</button></td>
+        <td>${fmt(k.created_at)}</td>
+        <td>${fmt(k.last_used_at)}</td>
+        <td>${fmt(k.expires_at)}</td>
+        <td><button class="danger" data-del="${k.id}">revoke</button></td>`;
+      tb.appendChild(tr);
+    });
+    tb.querySelectorAll("[data-toggle]").forEach(b => b.onclick = () =>
+      api("/admin/api/keys/" + b.dataset.toggle, { method: "PATCH", body: JSON.stringify({ enabled: b.textContent.trim() !== "enabled" }) })
+        .then(loadKeys).catch(e => alert(e.message)));
+    tb.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
+      if (confirm("Revoke this key? This cannot be undone."))
+        api("/admin/api/keys/" + b.dataset.del, { method: "DELETE" }).then(loadKeys).catch(e => alert(e.message));
+    });
+  } catch (e) { /* handled */ }
+}
+
+$("#btnCreate").onclick = async () => {
+  const label = $("#newLabel").value.trim();
+  const expires = $("#newExpires").value.trim() || null;
+  try {
+    const k = await api("/admin/api/keys", { method: "POST", body: JSON.stringify({ label, expires_at: expires }) });
+    $("#createOut").innerHTML = `<div class="key-reveal">${k.key}</div><div class="msg ok">Copied key for "${k.label}". Store it now — it is shown only once.</div>`;
+    $("#newLabel").value = "";
+    loadKeys();
+  } catch (e) { setMsg($("#createOut"), e.message, "err"); }
+};
+
+async function loadUsageOptions() {
+  try {
+    const keys = await api("/admin/api/keys");
+    const sel = $("#usageKey"), cur = sel.value;
+    sel.innerHTML = '<option value="all">All keys</option>' +
+      keys.map(k => `<option value="${k.id}">#${k.id} ${escapeHtml(k.label||"")}</option>`).join("");
+    if (cur) sel.value = cur;
+  } catch (e) {}
+}
+
+$("#btnUsage").onclick = loadUsage;
+async function loadUsage() {
+  const bucket = $("#bucket").value;
+  const params = new URLSearchParams({ bucket });
+  const kid = $("#usageKey").value; if (kid !== "all") params.set("key_id", kid);
+  const f = $("#frm").value.trim(), t = $("#to").value.trim();
+  if (f) params.set("from", f); if (t) params.set("to", t);
+  try {
+    const rows = await api("/admin/api/usage?" + params.toString());
+    const tb = $("#usageBody"); tb.innerHTML = "";
+    let labels = [], totals = [];
+    rows.forEach(r => {
+      labels.push(r.bucket); totals.push(r.total_tokens);
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${r.bucket}</td><td>${escapeHtml(r.label)}</td><td>${r.requests}</td>
+        <td>${r.prompt_tokens}</td><td>${r.completion_tokens}</td><td>${r.total_tokens}</td>`;
+      tb.appendChild(tr);
+    });
+    if (chart) chart.destroy();
+    const ctx = $("#usageChart").getContext("2d");
+    chart = new Chart(ctx, { type: "bar", data: { labels, datasets: [{ label: "total tokens", data: totals, backgroundColor: "#4f8cff" }] },
+      options: { plugins: { legend: { labels: { color: "#dbe4ff" } } }, scales: { x: { ticks: { color: "#8a94b8" } }, y: { ticks: { color: "#8a94b8" } } } } });
+  } catch (e) { alert(e.message); }
+}
+
+function fmt(s) { return s ? String(s).replace("T", " ").slice(0, 19) : "—"; }
+function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+async function loadBackends() {
+  try {
+    const list = await api("/admin/api/backends");
+    const tb = $("#backendsBody"); tb.innerHTML = "";
+    list.forEach(b => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${b.id}</td>
+        <td>${escapeHtml(b.name||"")}</td>
+        <td>${escapeHtml(b.kind)}</td>
+        <td style="word-break:break-all">${escapeHtml(b.base_url||"")}</td>
+        <td style="word-break:break-all">${escapeHtml(b.model||"")}</td>
+        <td><button class="ghost ${b.enabled?"ok":"danger"}" data-toggle="${b.id}">${b.enabled?"enabled":"disabled"}</button></td>
+        <td><button class="danger" data-del="${b.id}">remove</button></td>`;
+      tb.appendChild(tr);
+    });
+    tb.querySelectorAll("[data-toggle]").forEach(b => b.onclick = () =>
+      api("/admin/api/backends/" + b.dataset.toggle,
+          { method: "PATCH", body: JSON.stringify({ enabled: b.textContent.trim() !== "enabled" }) })
+        .then(loadBackends).catch(e => alert(e.message)));
+    tb.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
+      if (confirm("Remove this backend?"))
+        api("/admin/api/backends/" + b.dataset.del, { method: "DELETE" })
+          .then(loadBackends).catch(e => alert(e.message));
+    });
+  } catch (e) { /* handled */ }
+}
+
+$("#btnBackend").onclick = async () => {
+  const name = $("#beName").value.trim();
+  const kind = $("#beKind").value;
+  const base_url = $("#beUrl").value.trim();
+  const model = $("#beModel").value.trim();
+  try {
+    const b = await api("/admin/api/backends", { method: "POST", body: JSON.stringify({ name, kind, base_url, model }) });
+    setMsg($("#beOut"), `Added ${b.kind} backend "${b.name}" (${b.model}). It is active now.`, "ok");
+    ["#beName","#beUrl","#beModel"].forEach(s => $(s).value = "");
+    loadBackends();
+  } catch (e) { setMsg($("#beOut"), e.message, "err"); }
+};
+
+// Build the VS Code Copilot sample config, substituting the host/protocol the
+// admin page was opened with (so the URL is always the reachable router origin).
+function renderSetup() {
+  const origin = location.protocol + "//" + location.host; // e.g. http://<router-host>:8640
+  const sample = [{
+    name: "local llms",
+    vendor: "customendpoint",
+    apiType: "chat-completions",
+    apiKey: "${input:routerKey}",
+    models: [{
+      id: "gpt-4o",
+      name: "nexus",
+      url: origin + "/v1",
+      toolCalling: true,
+      vision: true,
+      maxInputTokens: 32768,
+      maxOutputTokens: 32000
+    }]
+  }];
+  $("#setupJson").textContent = JSON.stringify(sample, null, 2);
+}
+$("#btnCopySetup").onclick = async () => {
+  const text = $("#setupJson").textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    setMsg($("#copyOut"), "Copied sample config.", "ok");
+  } catch (e) {
+    // clipboard API blocked (non-secure context) — fall back to a textarea select
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand("copy"); ta.remove();
+    setMsg($("#copyOut"), "Copied sample config.", "ok");
+  }
+};
+
+// Sessions are cookie-based; if a valid one exists in a prior tab/session we
+// can't detect it from JS (HttpOnly), so the user signs in. Nothing is stored
+// in localStorage.
+</script>
+</body>
+</html>

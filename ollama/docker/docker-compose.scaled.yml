@@ -1,0 +1,29 @@
+# Ollama with Docker — 3 instances for more concurrent requests.
+# Each instance exposes a different host port. They SHARE the same model volume
+# (name: "ollama-models") so models download once.
+# Note: Docker itself does not load-balance. To round-robin, run each exposing its
+# own port and use any simple TCP/UDP load balancer (nginx, HAProxy, traefik), or
+# point the router's VISION_BASE_URL at one instance and scale via a separate LB.
+# Run: docker compose -f ollama/docker/docker-compose.scaled.yml up -d
+services:
+  ollama-1:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports: ["11434:11434"]
+    volumes: [ollama-models:/root/.ollama]
+    environment: [OLLAMA_NUM_PARALLEL=1, OLLAMA_KEEP_ALIVE=24h]
+  ollama-2:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports: ["11435:11434"]
+    volumes: [ollama-models:/root/.ollama]
+    environment: [OLLAMA_NUM_PARALLEL=1, OLLAMA_KEEP_ALIVE=24h]
+  ollama-3:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports: ["11436:11434"]
+    volumes: [ollama-models:/root/.ollama]
+    environment: [OLLAMA_NUM_PARALLEL=1, OLLAMA_KEEP_ALIVE=24h]
+
+volumes:
+  ollama-models:
